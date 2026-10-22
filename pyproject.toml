@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "latex2typst"
+version = "0.0.0"
+description = "Семантический транслятор LaTeX в Typst через версионируемое промежуточное представление"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "hypothesis>=6",
+    "jsonschema>=4",
+    "pytest-benchmark>=4",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+latex2typst = "latex2typst.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "golden: эталонные тесты (нужен --update-golden для перезаписи)",
+    "slow: длинные тесты (корпус, фаззинг)",
+    "typst: тесты, требующие бинарник typst",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true
+disallow_any_generics = false
+mypy_path = "src"
