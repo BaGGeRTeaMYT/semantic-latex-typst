@@ -15,19 +15,20 @@
 
 ## Статус
 
-Планирование. Кода ещё нет — только каркас репозитория, контракт IR и планы разработки.
+Планирование + рабочий каркас. Workspace собирается, CLI отвечает на `--help` и
+помечает нереализованные команды; логика разбора и генерации — по планам ниже.
 
 ## Документы
 
 | Документ | Назначение |
 | --- | --- |
 | [docs/ir.md](docs/ir.md) | Контракт IR: конверт, узлы, диагностики, версионирование |
-| [schema/ir-1.schema.json](schema/ir-1.schema.json) | Черновая JSON Schema IR v1 (M3 доводит до финальной) |
+| [schema/ir-1.schema.json](schema/ir-1.schema.json) | JSON Schema IR v1 (draft; финализируется на M3) |
 | [docs/plans/01-lexer-parser-ast.md](docs/plans/01-lexer-parser-ast.md) | План компонента 1: лексер, парсер, AST/IR |
 | [docs/plans/02-ast-transform-codegen.md](docs/plans/02-ast-transform-codegen.md) | План компонента 2: преобразования, кодогенерация Typst, форматирование |
-| [docs/adr/](docs/adr) | Короткие записи об архитектурных решениях |
+| [docs/adr/](docs/adr) | Записи об архитектурных решениях (решения и их цена) |
 
-## Дорожная карта (сводно)
+## Дорожная карта
 
 | Этап | Компонент 1 | Компонент 2 | Стыковка |
 | --- | --- | --- | --- |
@@ -37,33 +38,34 @@
 | Недели 6–7 | M6–M7: таблицы, ссылки, окружения, hardening | M5–M7: шаблон/преамбула, форматтер, compile-gate | сквозные тесты + `typst compile` |
 | Неделя 8 | M8: IR v1, передача | M8–M9: интеграция, приёмка | приёмка по чек-листу |
 
-Оценки: ~31 человеко-день на компонент, до 3 недель календарно при одном разработчике
-на компонент и параллельной работе.
+Оценки: ~31 человеко-день на компонент. Это ~6 недель на компонент одним разработчиком;
+при двух разработчиках параллельно — около 8 календарных недель на проект целиком.
 
-## Технологический стек (предположение, зафиксировано в ADR-0003)
+## Технологический стек
 
-- Python 3.11+, ядро — только стандартная библиотека (парсер и генератор без внешних
-  зависимостей: предсказуемость, простой запуск, отсутствие C-расширений).
-- `pytest` + `hypothesis` — тесты и property-тесты; `jsonschema` — валидация IR;
-  `ruff`, `mypy --strict` — качество кода.
-- `typst` (CLI) — необязательный, но обязательный в CI гейт: сгенерированный `.typ`
+- **Rust 1.85+**, edition 2024, `#![forbid(unsafe_code)]`, MSRV проверяется в CI (ADR-0003).
+- Cargo-workspace из четырёх крейтов: `ir`, `frontend`, `backend`, `cli` (ADR-0004).
+- Зависимости (осознанно минимальные): `serde` + `serde_json`, `thiserror`, `clap`,
+  `unicode-width`, `toml`. Dev: `insta`, `proptest`, `criterion`, `jsonschema`, `similar`,
+  `tempfile`; фаззинг — `cargo-fuzz`.
+- Тесты: `cargo nextest`, покрытие `cargo llvm-cov`; строгие гейты
+  `cargo clippy --all-targets -- -D warnings` и `cargo fmt --check`.
+- `typst` CLI — необязателен локально, но обязателен в CI: сгенерированный `.typ`
   должен компилироваться.
-- CI: GitHub Actions, матрица Ubuntu + Windows, Python 3.11/3.12.
+- CI: GitHub Actions, матрица Ubuntu + Windows, stable + MSRV.
+- Релиз: один статический бинарник `latex2typst` (`cargo install --path crates/cli`).
 
 ## Структура репозитория
 
 ```
-docs/            контракт IR, планы, ADR, (позже) coverage.md
-schema/          JSON Schema промежуточного представления
-src/latex2typst/
-  frontend/      Компонент 1: source, lexer, syntax/, math/, semantics/, ir/
-  backend/       Компонент 2: loader, passes/, typst/ (модель), emit/, format/, template/
-  cli.py         единая точка входа CLI
-tests/
-  unit/          модульные тесты
-  golden/        эталонные пары вход/выход (IR и Typst)
-  integration/   сквозные .tex → .typ + компиляция
-corpus/          общий корпус документов для обеих стадий (без проприетарных текстов)
+crates/
+  ir/          модель IR: enum Node + serde, канонический JSON, версия
+  frontend/    Компонент 1: source, lexer, syntax/, math/, semantics/
+  backend/     Компонент 2: loader, passes/, typst/, emit/, format/, template/, verify
+  cli/         бинарник latex2typst (clap): parse, emit, fmt, check, translate, verify
+docs/          контракт IR, планы, ADR, (позже) coverage.md, fidelity.md, config.md
+schema/        JSON Schema промежуточного представления
+corpus/        общий корпус документов для обеих стадий (без проприетарных текстов)
 ```
 
 ## CLI (целевой интерфейс)
@@ -80,17 +82,26 @@ latex2typst verify  paper.typ                       # typst compile во вре�
 ## Соглашения
 
 - IR: `{"ir": "1.0", ...}`; ломающие изменения — только с повышением мажорной версии.
+- Смещения в `span` — **байты UTF-8**, `line`/`col` — 1-based. Это позволяет фронтенду
+  хранить токены как срезы входа без копирования.
 - Диагностики: коды `L2T-1xxx` (frontend), `L2T-2xxx` (backend), см. планы.
 - Детерминизм: одинаковый вход и одинаковые опции → байт-идентичный выход.
-  Никаких временных меток, путей с абсолютными корнями и случайного порядка.
+  Никаких временных меток, абсолютных путей и случайного порядка.
 - Потеря контента запрещена: всё неподдержанное попадает в IR как `Raw`/`Unsupported`,
   а в Typst — как `#raw(...)` с комментарием-предупреждением.
 
-## Быстрый старт (после M1)
+## Быстрый старт
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-pytest
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+
+# CLI (пока заглушка, но собирается и отвечает на --help)
+cargo run -p latex2typst-cli -- --help
+cargo run -p latex2typst-cli -- parse paper.tex -o paper.ir.json
 ```
+
+Для проверки вывода дополнительно нужен [Typst](https://typst.app):
+`cargo test -- --ignored` при наличии `typst` в `PATH`.

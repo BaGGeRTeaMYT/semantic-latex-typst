@@ -6,7 +6,7 @@
 | Дата | 2026-10-22 |
 | Стадия | планирование |
 | Оценка | ~31 человеко-день |
-| Зависимости | `jsonschema` только в тестах, `typst` CLI — в CI и для `verify` |
+| Зависимости | Rust 1.85+; `serde`/`serde_json` (IR), `thiserror`, `unicode-width`, `toml` (конфиг); `typst` CLI — в CI и для `verify` |
 | Владелец | backend |
 | Контракт | [docs/ir.md](../ir.md), [schema/ir-1.schema.json](../../schema/ir-1.schema.json) |
 
@@ -16,8 +16,8 @@
 который сохраняет смысл исходного LaTeX-документа и позволяет человеку дальше работать с
 `.typ` руками.
 
-Результат: пакет `latex2typst.backend` и команды CLI `emit`, `fmt`, `verify`,
-`translate`.
+Результат: крейт `latex2typst-backend` и команды CLI `emit`, `fmt`, `verify`,
+`translate` (бинарник `latex2typst` в крейте `latex2typst-cli`).
 
 ### Требования
 
@@ -30,7 +30,7 @@
 | B5 | Потеря контента запрещена: неподдержанное → `#raw(...)` + комментарий и диагностика | golden, ревью |
 | B6 | Диагностики указывают на исходный `.tex` (span из IR), а не только на строку `.typ` | тест SpanMap |
 | B7 | Совместимость: принимаем IR `1.x`, отвергаем `2.x`, деградируем на неизвестных узлах | тесты версий |
-| B8 | Скорость: документ на 100 страниц (≈ 1 МБ IR) → `.typ` < 1 с без `verify` | бенчмарк |
+| B8 | Скорость: документ на 100 страниц (≈ 1 МБ IR) → `.typ` < 100 мс без `verify` | бенчмарк (`criterion`) |
 | B9 | Пользовательские настройки (шаблон, ширина, шрифты, нумерация) без правки кода | тесты конфигурации |
 
 ## 2. Границы
@@ -62,13 +62,14 @@
 ## 3. Архитектура
 
 ```
-loader.py        чтение JSON, проверка конверта/версии, валидация структуры
-   │ Document (IR)
+crates/backend/src/
+loader.rs        чтение JSON, проверка конверта/версии, валидация структуры
+   │ IrDocument
 passes/          упорядоченный конвейер, каждый проход — чистая функция
    01 sanity          нормализация IR: слияние Text, удаление пустых узлов
    02 labels          таблица меток, классификация ссылок, дубликаты
    03 title           TitleBlock + meta → параметры шаблона
-   04 lower           IR → Typst-модель (nodes.py)
+   04 lower           IR → Typst-модель (typst/nodes.rs)
    05 blocks          списки, цитаты, код, разделители, pagebreak
    06 tables          colspec/spans/rules → table(...)
    07 floats          figure/table, caption, placement
@@ -76,12 +77,13 @@ passes/          упорядоченный конвейер, каждый пр�
    09 numbering       счётчики, оглавление, нумерация формул/теорем
    10 preamble        шаблон + show-правила + определения
    │ TypstDoc
-emit/writer.py   TypstDoc → Doc algebra; контексты markup/code/string/math
-format/doc.py    Doc algebra + рендеринг по ширине
-format/format.py идемпотентная вёрстка, --check
-emit/spanmap.py  отображение строк/колонок .typ → span IR
-verify.py        typst compile во временном каталоге, парсинг ошибок
-cli.py           emit / fmt / verify / translate
+emit/writer.rs   TypstDoc → Doc algebra; контексты markup/code/string/math
+emit/spanmap.rs  отображение байтовых смещений .typ → span IR
+format/doc.rs    Doc algebra + рендеринг по ширине (unicode-width)
+format/format.rs идемпотентная вёрстка, --check
+verify.rs        typst compile во временном каталоге, парсинг ошибок
+template/        пресеты (article/report/compact) и конфиг (TOML)
+   (+ subcommands в крейте latex2typst-cli)
 ```
 
 Почему отдельная Typst-модель, а не генерация прямо из IR: IR описывает **смысл** и не
@@ -91,45 +93,52 @@ cli.py           emit / fmt / verify / translate
 
 | Модуль | Ответственность | Не делает |
 | --- | --- | --- |
-| `backend/loader.py` | I/O, версия, структурная валидация | не интерпретирует семантику |
-| `backend/passes/*` | преобразования по одному инварианту | не форматирует текст |
-| `backend/typst/nodes.py` | модель целевого документа | не читает IR |
-| `backend/emit/writer.py` | сериализация конструкции в текст | не решает, что генерировать |
-| `backend/format/doc.py` | раскладка строк | не знает про LaTeX |
-| `backend/template/*` | пресеты и конфиг | не содержит логики документа |
-| `backend/verify.py` | запуск `typst`, разбор ошибок | не исправляет вывод |
+| `crates/backend/src/loader.rs` | I/O, версия, структурная валидация | не интерпретирует семантику |
+| `crates/backend/src/passes/*` | преобразования по одному инварианту | не форматирует текст |
+| `crates/backend/src/typst/nodes.rs` | модель целевого документа | не читает IR |
+| `crates/backend/src/emit/writer.rs` | сериализация конструкции в текст | не решает, что генерировать |
+| `crates/backend/src/format/doc.rs` | раскладка строк | не знает про LaTeX |
+| `crates/backend/src/template/*` | пресеты и конфиг | не содержит логики документа |
+| `crates/backend/src/verify.rs` | запуск `typst`, разбор ошибок | не исправляет вывод |
 
 ## 4. Публичный API
 
-```python
-# latex2typst/backend/__init__.py
-from dataclasses import dataclass, field
-from pathlib import Path
+```rust
+// crates/backend/src/lib.rs
+use std::path::Path;
+use std::time::Duration;
 
-@dataclass(frozen=True, slots=True)
-class EmitOptions:
-    template: str = "article"          # article | report | compact
-    width: int = 80                    # целевая ширина строки
-    preamble: bool = True
-    numbering: bool = True             # автонумерация заголовков/формул
-    lang: str = "ru"
-    font: str | None = None            # None → дефолт шаблона
-    bibliography: str | None = None    # путь к .bib (вставляется как есть)
-    today: str | None = None
-    strict: bool = False
-    config: dict[str, object] | None = None
+use latex2typst_ir::{Diagnostic, IrDocument, IrError};
 
-@dataclass(frozen=True, slots=True)
-class EmitResult:
-    typst: str
-    diagnostics: list[Diagnostic]
-    spanmap: SpanMap                   # строка .typ → span IR
+#[derive(Debug, Clone, Copy)]
+pub enum Template { Article, Report, Compact }
 
-def load_ir(path: Path) -> LoadResult                     # IR + диагностики
-def emit_document(doc: Document, options: EmitOptions | None = None) -> EmitResult: ...
-def format_typst(src: str, *, width: int = 80) -> str: ...
-def check_format(src: str, *, width: int = 80) -> list[str]: ...   # diff-описания
-def verify_typst(typ_file: Path, *, timeout_s: int = 60, root: Path | None = None) -> VerifyResult: ...
+#[derive(Debug, Clone)]
+pub struct EmitOptions {
+    pub template: Template,
+    pub width: usize,                  // 80
+    pub preamble: bool,
+    pub numbering: bool,
+    pub lang: String,                  // "ru"
+    pub font: Option<String>,
+    pub bibliography: Option<String>,  // путь к .bib вставляется как есть
+    pub today: Option<String>,
+    pub strict: bool,
+    pub config: Config,                // serde-структура, читается из TOML
+}
+
+#[derive(Debug)]
+pub struct EmitResult {
+    pub typst: String,
+    pub diagnostics: Vec<Diagnostic>,
+    pub spanmap: SpanMap,
+}
+
+pub fn load_ir(path: &Path) -> Result<IrDocument, IrError>;   // версия + структура
+pub fn emit_document(doc: &IrDocument, options: &EmitOptions) -> EmitResult;
+pub fn format_typst(src: &str, width: usize) -> String;
+pub fn check_format(src: &str, width: usize) -> Vec<Diff>;
+pub fn verify_typst(path: &Path, timeout: Duration) -> VerifyResult;
 ```
 
 ## 5. Целевая модель и правила генерации
@@ -255,10 +264,23 @@ def verify_typst(typ_file: Path, *, timeout_s: int = 60, root: Path | None = Non
 
 ## 7. Форматирование (pretty-printer)
 
-Собственная Doc algebra (вдохновлено Wadler/Prettier, но без внешних зависимостей):
+Собственная Doc algebra (вдохновлено Wadler/Prettier; внешних зависимостей нет,
+кроме `unicode-width` для корректной ширины строки):
 
-```python
-Doc = Text | Concat | Line | SoftLine | HardLine | BlankLine | Nest | Group | IfBreak
+```rust
+// format/doc.rs
+pub enum Doc {
+    Nil,
+    Text(Cow<'static, str>),
+    Concat(Vec<Doc>),
+    Line,                    // пробел в плоском режиме, перевод строки в сломанном
+    SoftLine,                // пусто или перевод строки
+    HardLine,
+    BlankLine,
+    Nest(usize, Box<Doc>),
+    Group(Box<Doc>),
+    IfBreak { broken: Box<Doc>, flat: Box<Doc> },
+}
 ```
 
 - Рендеринг: жадный алгоритм с проверкой `fits(width)`; `Group` пытается уложить в строку,
@@ -285,7 +307,7 @@ typst compile --root <tmp> out.typ   (таймаут 60 с, отключаемо
 
 - Успех → `ok`, число страниц и warning'и `typst` (если парсятся) попадают в отчёт.
 - Ошибка → `L2T-2003` с сообщением `typst`, **и** обратный маппинг: эмиттер пишет
-  `SpanMap` (строка/колонка `.typ` → span IR), поэтому пользователь видит место в `.tex`.
+  `SpanMap` (байтовое смещение `.typ` → span IR), поэтому пользователь видит место в `.tex`.
 - `typst` не установлен → `skip` с явным сообщением, не ошибка (кроме `--require-typst`).
 - PDF не сохраняем (временный каталог удаляется), если не указан `--pdf-out`.
 
@@ -322,42 +344,44 @@ typst compile --root <tmp> out.typ   (таймаут 60 с, отключаемо
 
 | Уровень | Что | Инструмент |
 | --- | --- | --- |
-| Юнит | маппинг каждого IR-узла (таблица §5.3), экранирование по контекстам | pytest, параметризация |
-| Golden | `tests/golden/<name>/{input.ir.json, expected.typ}` + `--update-golden` | pytest |
-| Compile-gate | каждый golden `.typ` компилируется `typst` (версии из матрицы) | pytest `-m typst` |
-| Идемпотентность | 300 файлов: `emit` уже отформатирован, `fmt` не меняет | hypothesis + golden |
-| Property | случайные Unicode-строки → `Text` → вывод компилируется и не меняет символы | hypothesis + typst |
-| Устойчивость | мутации IR (перестановки, пропуски полей, лишние поля) — без исключений | hypothesis |
-| Детерминизм | перемешанные ключи JSON → одинаковый вывод; повторный запуск байт-в-байт | pytest |
-| Диагностики | неподдержанные узлы → raw + код; `typst`-ошибка → span `.tex` | golden |
-| Интеграция | сквозной `.tex → .typ` на общем корпусе + компиляция | `tests/integration` |
-| Перф | 100 страниц IR < 1 с; память O(выхода) | pytest-benchmark |
+| Юнит | маппинг каждого IR-узла (таблица §5.3), экранирование по контекстам | `cargo test -p latex2typst-backend` |
+| Golden | `crates/backend/tests/golden/<name>/{input.ir.json, expected.typ}`; перезапись — `INSTA_UPDATE=always` + ревью диффа | `insta` |
+| Compile-gate | каждый golden `.typ` компилируется `typst` (версии из матрицы) | `cargo test -- --ignored` + `typst` в CI |
+| Идемпотентность | 300 файлов: `emit` уже отформатирован, `fmt` не меняет | `proptest` + golden |
+| Property | случайные Unicode-строки → `Text` → вывод компилируется и не меняет символы | `proptest` + `typst` |
+| Устойчивость | мутации IR (перестановки, пропуски полей, лишние поля) — без паник | `proptest`, `serde_json` |
+| Детерминизм | перемешанные ключи JSON → одинаковый вывод; повторный запуск байт-в-байт | `cargo test` |
+| Диагностики | неподдержанные узлы → raw + код; `typst`-ошибка → span `.tex` | `insta` |
+| Интеграция | сквозной `.tex → .typ` на общем корпусе + компиляция | `crates/cli/tests/` |
+| Перф | 100 страниц IR < 100 мс; память O(выхода) | `criterion` |
 
-Покрытие: ≥ 90 % в `passes/` и `emit/`, ≥ 85 % в `format/`; `mypy --strict`, `ruff`.
+Покрытие: ≥ 90 % в `passes/` и `emit/`, ≥ 85 % в `format/` (`cargo llvm-cov`);
+`cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
 Для compile-gate нужен `typst` в CI (кэшируемый бинарник); локально тесты с `-m "not typst"`
 проходят без него, но релизный прогон — только с ним.
 
 ## 10. Производительность
 
-- IR загружается один раз; проходы создают новые неизменяемые структуры, но без
-  глубокого копирования неизменённых поддеревьев.
-- Эмиттер пишет в список строк, склейка — один раз.
-- Doc-рендеринг без квадратичных проверок: `fits` ограничен `width` символами.
-- Бюджет: 1 МБ IR → `.typ` < 1 с, пик памяти < 5× IR; `verify` ограничен таймаутом.
+- IR загружается один раз; проходы **потребляют** значение (move), а не клонируют
+  неизменённые поддеревья; общие части — `Arc<Node>`.
+- Эмиттер пишет в один `String` (с `String::with_capacity`), без промежуточного списка
+  строк и повторных склеек.
+- Doc-рендеринг линеен: `fits` ограничен `width`, ширина считается по `unicode-width`.
+- Бюджет: 1 МБ IR → `.typ` < 100 мс, пик памяти < 5× IR; `verify` ограничен таймаутом.
 
 ## 11. Этапы
 
 | Этап | Содержание | Артефакты | DoD | Оценка |
 | --- | --- | --- | --- | --- |
-| M0 | Каркас пакета, CLI-заглушки, загрузчик IR + валидация версии, golden-harness | `loader.py`, `cli.py`, harness | читает golden IR, падает на 2.x корректно | 2 |
-| M1 | Typst-модель, эмиттер, контексты, экранирование, заголовки/абзацы/инлайн | `typst/nodes.py`, `emit/writer.py` | «hello world» компилируется | 3 |
-| M2 | Списки, цитаты, код, ссылки, сноски, разделители, pagebreak | `passes/blocks.py` | golden-блоки + compile-gate | 3 |
-| M3 | Формулы: инлайн/display, дроби, корни, скобки, матрицы, выравнивания | `passes/math.py`, таблица символов | 40 math-golden, все компилируются | 4 |
-| M4 | Таблицы, объединения ячеек, booktabs, рисунки, подписи, размещение | `passes/{tables,floats}.py` | матрица точности таблиц/рисунков | 4 |
-| M5 | Метки/ссылки/цитаты/нумерация/оглавление, `TitleBlock` → шаблон, библиография | `passes/{labels,numbering,preamble}.py` | сквозной документ с ссылками и сносками | 4 |
-| M6 | Doc algebra, рендерер, `fmt`, `--check`, идемпотентность | `format/*` | `fmt(fmt(x))==fmt(x)` на 300 файлах | 4 |
-| M7 | `verify`, SpanMap, обратный маппинг ошибок, матрица точности, диагностики | `verify.py`, `emit/spanmap.py`, `docs/fidelity.md` | ошибки `typst` указывают на `.tex` | 3 |
+| M0 | Workspace и крейты, CLI-заглушки, загрузчик IR + валидация версии, golden-harness | `loader.rs`, `crates/cli`, harness | читает golden IR, корректно отвергает 2.x | 2 |
+| M1 | Typst-модель, эмиттер, контексты, экранирование, заголовки/абзацы/инлайн | `typst/nodes.rs`, `emit/writer.rs` | «hello world» компилируется | 3 |
+| M2 | Списки, цитаты, код, ссылки, сноски, разделители, pagebreak | `passes/blocks.rs` | golden-блоки + compile-gate | 3 |
+| M3 | Формулы: инлайн/display, дроби, корни, скобки, матрицы, выравнивания | `passes/math.rs`, таблица символов | 40 math-golden, все компилируются | 4 |
+| M4 | Таблицы, объединения ячеек, booktabs, рисунки, подписи, размещение | `passes/{tables,floats}.rs` | матрица точности таблиц/рисунков | 4 |
+| M5 | Метки/ссылки/цитаты/нумерация/оглавление, `TitleBlock` → шаблон, библиография | `passes/{labels,numbering,preamble}.rs` | сквозной документ с ссылками и сносками | 4 |
+| M6 | Doc algebra, рендерер, `fmt`, `--check`, идемпотентность | `format/*.rs` | `fmt(fmt(x))==fmt(x)` на 300 файлах | 4 |
+| M7 | `verify`, SpanMap, обратный маппинг ошибок, матрица точности, диагностики | `verify.rs`, `emit/spanmap.rs`, `docs/fidelity.md` | ошибки `typst` указывают на `.tex` | 3 |
 | M8 | Пресеты/конфиг, перф, устойчивость, интеграция с frontend на корпусе | `template/*`, `docs/config.md` | 30 документов `.tex→.typ→PDF` | 3 |
 | M9 | Релиз v1.0, документация, `CHANGELOG`, приёмка | тег `v1.0` | чек-лист §15 закрыт | 1 |
 | | | | **Итого** | **31** |
@@ -389,6 +413,8 @@ M6 (форматтер) можно начинать после M2, если ну
 | `typst` недоступен в окружении | средняя / низкое | `verify` опционален, но gate обязателен в CI |
 | Сложные IR-узлы от frontend (теги, вложенные списки) | средняя / среднее | парные golden-тесты на границе, ревью контракта |
 | Соблазн «formatter для всего Typst» | средняя / высокое | явная граница §7, ошибка `L2T-2009` |
+| Владение/заимствования при проходах (move vs clone) | средняя / среднее | проходы потребляют значение, `Arc` для общих поддеревьев, API-ревью до M5 |
+| Время сборки/размер бинарника (serde, мономорфизация) | низкая / низкое | LTO в release, разделение крейтов, `rust-cache` в CI |
 
 ## 14. Открытые вопросы
 
@@ -400,6 +426,8 @@ M6 (форматтер) можно начинать после M2, если ну
 6. Локализация подписей («Рис.», «Табл.») — брать из `lang` или из конфига?
 7. Хранить ли в IR подсказки для шаблона (например, `geometry`), или всё решает backend-конфиг?
 8. Поддерживать ли `#show`-правила пользователя из конфига (довольно мощно, но опасно)?
+9. Конфиг: TOML (план) или JSON, чтобы не тянуть лишний крейт? Насколько строгой делать схему?
+10. Ширина в форматтере — по `unicode-width` (как планируется) или по числу `char`?
 
 ## 15. Definition of Done (компонент 2)
 
@@ -411,5 +439,6 @@ M6 (форматтер) можно начинать после M2, если ну
 - [ ] Совместимость IR `1.x` и деградация неизвестных узлов протестированы (B7).
 - [ ] 30 документов проходят сквозной пайплайн до PDF без error-диагностик.
 - [ ] `docs/fidelity.md` и `docs/config.md` заполнены и соответствуют тестам.
-- [ ] Бенчмарк в бюджете (B8); `mypy --strict`, `ruff`, покрытие по §9.
+- [ ] Бенчмарк в бюджете (B8); `cargo clippy --all-targets -- -D warnings`,
+      `cargo fmt --check`, покрытие по §9 (`cargo llvm-cov`).
 - [ ] Релиз `v1.0` с `CHANGELOG` и инструкцией для пользователя.

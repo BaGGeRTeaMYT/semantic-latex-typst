@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.org/latex2typst/ir-1.schema.json",
   "title": "latex2typst IR v1 (draft)",
-  "description": "Черновая схема. Финальная версия — на этапе M3 компонента 1 (см. docs/plans/01-lexer-parser-ast.md). До этого допускается расширение без повышения версии.",
+  "description": "Черновая схема. Финальная версия — на этапе M3 компонента 1 (см. docs/plans/01-lexer-parser-ast.md). Типы Rust: crates/ir. До M3 допускается расширение без повышения версии.",
   "type": "object",
   "required": ["ir", "meta", "document", "diagnostics"],
   "additionalProperties": false,
@@ -58,15 +58,15 @@
     },
     "span": {
       "type": "object",
-      "required": ["file", "start", "end", "line", "col", "endLine", "endCol"],
+      "required": ["file", "start", "end", "line", "col", "end_line", "end_col"],
       "properties": {
         "file": { "type": "string" },
         "start": { "type": "integer", "minimum": 0 },
         "end": { "type": "integer", "minimum": 0 },
         "line": { "type": "integer", "minimum": 1 },
         "col": { "type": "integer", "minimum": 1 },
-        "endLine": { "type": "integer", "minimum": 1 },
-        "endCol": { "type": "integer", "minimum": 1 }
+        "end_line": { "type": "integer", "minimum": 1 },
+        "end_col": { "type": "integer", "minimum": 1 }
       }
     },
     "diagnostic": {

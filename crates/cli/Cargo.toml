@@ -1,0 +1,20 @@
+[package]
+name = "latex2typst-cli"
+description = "CLI семантического транслятора LaTeX → Typst"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "latex2typst"
+path = "src/main.rs"
+
+[dependencies]
+latex2typst-ir = { workspace = true }
+latex2typst-frontend = { workspace = true }
+latex2typst-backend = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true

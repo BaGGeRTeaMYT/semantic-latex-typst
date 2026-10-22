@@ -6,7 +6,7 @@
 | Дата | 2026-10-22 |
 | Стадия | планирование |
 | Оценка | ~31 человеко-день |
-| Зависимости | нет (Python stdlib) |
+| Зависимости | Rust 1.85+, edition 2024; `serde`/`serde_json` — только в крейте `ir` |
 | Владелец | frontend |
 | Контракт | [docs/ir.md](../ir.md), [schema/ir-1.schema.json](../../schema/ir-1.schema.json) |
 
@@ -16,9 +16,9 @@
 промежуточное представление, пригодное для генерации Typst, **без потери контента** и с
 точными позициями для диагностики.
 
-Результат компоненты — Python-пакет `latex2typst.frontend` и CLI-команда
-`latex2typst parse`, которая по `paper.tex` выдаёт `paper.ir.json`, проходящий
-валидацию по схеме, плюс отчёт диагностик.
+Результат компоненты — крейт `latex2typst-frontend` и CLI-команда
+`latex2typst parse` (бинарник в крейте `latex2typst-cli`), которая по `paper.tex`
+выдаёт `paper.ir.json`, проходящий валидацию по схеме, плюс отчёт диагностик.
 
 ### Требования
 
@@ -28,7 +28,7 @@
 | R2 | Детерминизм: одинаковый вход и опции → байт-идентичный IR | тест двойного парсинга |
 | R3 | Устойчивость: на любом входе — IR и/или диагностика, но не исключение | property-тесты, фаззинг |
 | R4 | Позиции: у каждого семантического узла `span` (файл, строка, столбец, смещения) | тесты спанов, схема |
-| R5 | Скорость: ≥ 1 МБ/с на тексте, ≥ 300 КБ/с с формулами; память O(входа) | бенчмарки в CI |
+| R5 | Скорость: ≥ 8 МБ/с на тексте, ≥ 2 МБ/с с формулами; память O(входа) | бенчмарки (criterion) в CI |
 | R6 | Покрытие: документированный список команд/окружений; поведение остального специфицировано | `docs/coverage.md` |
 | R7 | IR стабилен в пределах мажорной версии и валиден по схеме | CI-валидация всех golden-файлов |
 | R8 | CLI с осмысленными кодами возврата и машиночитаемой диагностикой | CLI-тесты |
@@ -73,20 +73,21 @@
 ## 3. Архитектура
 
 ```
-source.py      SourceFile: BOM/кодировка, CRLF→LF, таблица строк, offset↔line/col
+crates/frontend/src/
+source.rs      SourceFile: BOM/кодировка, CRLF→LF, таблица строк, byte offset↔line/col
    │
-lexer.py       Scanner: токены, комментарии, verbatim-режим, \verb, ошибки
-   │  list[Token]
-syntax/        registry.py (сигнатуры команд/окружений), rawtree.py (плоское дерево групп)
-   │  RawNode
-math/          parser.py: math-режим (postfix-скрипты, \left/\right, матрицы)
+lexer.rs       Scanner: токены, комментарии, verbatim-режим, \verb, ошибки
+   │  Vec<Token<'_>> (срезы входа, без копирования)
+syntax/        registry.rs (сигнатуры команд/окружений), rawtree.rs (арена узлов)
+   │  RawTree (Vec<RawNode> + NodeId)
+math/          parser.rs: math-режим (postfix-скрипты, \left/\right, матрицы)
    │
 semantics/     sections, inline, lists, tables, figures, mathmap, refs, theorem,
-               verbatim, bibliography, includes, macros (новые команды)
+               verbatim, bibliography, includes, macros
+   │  ir::Node
+ir (crate)     enum Node + serde, канонический JSON, проверка версии
    │
-ir/            model.py (frozen dataclasses), serialize.py (канонический JSON), schema.py
-   │
-diagnostics.py коды, сбор, восстановление;  cli.py — команда parse
+diagnostics.rs коды, сбор, восстановление;  CLI — отдельный крейт latex2typst-cli
 ```
 
 Принцип: **сначала синтаксис, потом семантика**. `RawTree` повторяет структуру TeX
@@ -101,48 +102,52 @@ diagnostics.py коды, сбор, восстановление;  cli.py — к�
 
 | Модуль | Ответственность | Не делает |
 | --- | --- | --- |
-| `frontend/source.py` | нормализация текста, позиции, чтение файлов | не знает про LaTeX |
-| `frontend/lexer.py` | токенизация, verbatim, комментарии | не строит дерево |
-| `frontend/syntax/registry.py` | сигнатуры (арность, `*`, опции, окружения) | не парсит |
-| `frontend/syntax/rawtree.py` | группировка в `RawCmd`/`RawEnv`/`RawGroup`, восстановление | не интерпретирует смысл |
-| `frontend/math/parser.py` | math-грамматика → math-узлы IR | не знает про текст |
-| `frontend/semantics/*` | отображение в IR-узлы | не сериализует |
-| `frontend/ir/*` | модель, JSON, валидация | не читает `.tex` |
-| `frontend/cli.py` | аргументы, коды возврата, отчёты | не содержит логики разбора |
+| `crates/frontend/src/source.rs` | нормализация текста, позиции, чтение файлов | не знает про LaTeX |
+| `crates/frontend/src/lexer.rs` | токенизация, verbatim, комментарии | не строит дерево |
+| `crates/frontend/src/syntax/registry.rs` | сигнатуры (арность, `*`, опции, окружения) | не парсит |
+| `crates/frontend/src/syntax/rawtree.rs` | арена `RawCmd`/`RawEnv`/`RawGroup`, восстановление | не интерпретирует смысл |
+| `crates/frontend/src/math/parser.rs` | math-грамматика → math-узлы IR | не знает про текст |
+| `crates/frontend/src/semantics/*` | отображение в IR-узлы | не сериализует |
+| `crates/ir/src/lib.rs` | модель IR, serde, канонический JSON, версия | не читает `.tex` |
+| `crates/cli/src/main.rs` | аргументы, коды возврата, отчёты | не содержит логики разбора |
 
 ## 4. Публичный API
 
-```python
-# latex2typst/frontend/__init__.py
-from dataclasses import dataclass
-from pathlib import Path
-from .ir.model import Document
-from .diagnostics import Diagnostic
+```rust
+// crates/frontend/src/lib.rs
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-@dataclass(frozen=True, slots=True)
-class ParseOptions:
-    strict: bool = False               # warning → error
-    base_dir: Path | None = None       # корень для \input
-    max_include_depth: int = 32
-    keep_comments: bool = False
-    today: str | None = None           # значение для \today; None → warning + raw
-    macros: dict[str, str] | None = None  # предопределения из CLI (-D)
-    dialect: str = "latex"             # задел на другие входные языки
+use latex2typst_ir::{Diagnostic, IrError, Node};
 
-@dataclass(frozen=True, slots=True)
-class ParseResult:
-    document: Document
-    diagnostics: list[Diagnostic]
-    stats: dict[str, int]
+#[derive(Debug, Clone)]
+pub struct ParseOptions {
+    pub strict: bool,                 // warning -> error
+    pub base_dir: Option<PathBuf>,    // корень для \input; None — каталог файла
+    pub max_include_depth: usize,     // по умолчанию 32
+    pub keep_comments: bool,
+    pub today: Option<String>,        // None -> warning + raw
+    pub macros: BTreeMap<String, String>,
+    pub dialect: String,              // "latex"
+}
 
-def parse_string(src: str, *, filename: str = "<string>", options: ParseOptions | None = None) -> ParseResult: ...
-def parse_file(path: Path, options: ParseOptions | None = None) -> ParseResult: ...
-def dump_ir(result: ParseResult, *, indent: int = 2) -> str: ...   # канонический JSON
+#[derive(Debug)]
+pub struct ParseResult {
+    pub document: Node,               // Node::Document { .. }
+    pub diagnostics: Vec<Diagnostic>,
+    pub stats: BTreeMap<String, u64>,
+}
+
+pub fn parse_str(src: &str, filename: &str, options: &ParseOptions) -> ParseResult;
+pub fn parse_file(path: &Path, options: &ParseOptions) -> std::io::Result<ParseResult>;
+pub fn dump_ir(result: &ParseResult) -> Result<String, IrError>;  // канонический JSON
 ```
 
-Гарантии API: `parse_*` не бросает исключений на «плохом» входе (кроме `OSError` при
-чтении файла и `TypeError` на неверных типах аргументов); при `strict=True` любая
-warning-диагностика повышается до error, но результат всё равно возвращается.
+Гарантии API: `parse_*` не паникует на «плохом» входе — в библиотеке запрещены
+`unsafe` и `unwrap`/`expect` на путях разбора, `Result` используется только для I/O.
+При `strict` любая warning-диагностика повышается до error, но результат всё равно
+возвращается. Функции не используют глобального состояния, поэтому парсинг параллелится
+тривиально (тесты, корпус).
 
 ## 5. Лексер
 
@@ -187,22 +192,40 @@ warning-диагностика повышается до error, но резул�
 переполнения стека на патологических входах). Рекурсия остаётся только в аргументах
 команд, глубина ограничена 200 (`L2T-1013`).
 
-```python
-RawCmd(name, star: bool, opt: list[RawGroup], args: list[RawGroup], span)
-RawGroup(children: list[RawNode], span)
-RawEnv(name, opt, args, body: list[RawNode], span)
-RawText(value, span)
-RawPar(span)
-RawMath(display: bool, tokens: list[Token], span)   # дальше — math/parser.py
+```rust
+pub struct RawTree {
+    nodes: Vec<RawNode>,
+    root: NodeId,                       // u32-индекс в nodes
+}
+
+pub enum RawNode {
+    Cmd   { name: String, star: bool, opt: Vec<NodeId>, args: Vec<NodeId>, span: Span },
+    Group { children: Vec<NodeId>, span: Span },
+    Env   { name: String, opt: Vec<NodeId>, args: Vec<NodeId>, body: Vec<NodeId>, span: Span },
+    Text  { value: String, span: Span },
+    Par   { span: Span },
+    Math  { display: bool, tokens: Range<usize>, span: Span },  // дальше — math/parser.rs
+}
 ```
+
+Арена (плоский `Vec` + индексы) вместо `Box`/`Rc`: нет рекурсивных владений, дешёвое
+клонирование, обходы итеративные. Стек групп парсера — тоже `Vec`, так что глубина
+вложенности не ограничена стеком потока.
 
 Резолвинг арности — по реестру сигнатур:
 
-```python
-("section",   Sig(star=True,  opt=[Opt()], args=[Mand()]))   # \section*[short]{Title}
-("href",      Sig(opt=[], args=[Mand(), Mand()]))
-("includegraphics", Sig(opt=[Opt()], args=[Mand()]))
-("frac",      Sig(args=[Mand(), Mand()]))
+```rust
+// syntax/registry.rs
+struct Sig {
+    star: bool,             // \section*
+    opt: &'static [Opt],    // необязательные [...] аргументы
+    args: &'static [Mand],  // обязательные {...}
+}
+
+("section",         Sig { star: true,  opt: &[Opt],        args: &[Mand] })
+("href",            Sig { star: false, opt: &[],           args: &[Mand, Mand] })
+("includegraphics", Sig { star: false, opt: &[Opt],        args: &[Mand] })
+("frac",            Sig { star: false, opt: &[],           args: &[Mand, Mand] })
 ```
 
 Правила:
@@ -358,51 +381,57 @@ group  := '{' row '}' | single_token
 
 | Уровень | Что | Инструмент |
 | --- | --- | --- |
-| Юнит | лексер: таблица «вход → токены» (≥ 120 кейсов, включая `%`-склейку, `\verb`, verbatim, Unicode, CRLF) | pytest |
-| Юнит | парсер: арности, `*`, опции, восстановление, вложенность 500 | pytest |
-| Юнит | math: приоритеты, `\left/\right`, матрицы, ошибки | pytest |
-| Golden | пары `tests/golden/<name>/{input.tex, expected.ir.json, expected.diagnostics.txt}`; режим `--update-golden` | pytest |
-| Инварианты | покрытие спанов, детерминизм, валидность схемы, отсутствие пустых `Text` | pytest |
-| Property | 10 000 случайных «токенных супов» без исключений; балансировка скобок; сохранение всех `TEXT` как подстрок входа | hypothesis |
-| Фаззинг | atheris, 30 минут в ночном CI, цель — 0 крашей | atheris (nightly) |
-| Корпус | 30–50 документов (собственные + открытые лицензии), smoke: без error-диагностик, IR валиден, время в бюджете | pytest `-m slow` |
-| Регресс | бенчмарки с порогом +20 % к baseline | pytest-benchmark |
+| Юнит | лексер: таблица «вход → токены» (≥ 120 кейсов, включая `%`-склейку, `\verb`, verbatim, Unicode, CRLF) | `cargo test -p latex2typst-frontend` |
+| Юнит | парсер: арности, `*`, опции, восстановление, вложенность 500 | `cargo test` |
+| Юнит | math: приоритеты, `\left/\right`, матрицы, ошибки | `cargo test` |
+| Golden | пары `crates/frontend/tests/golden/<name>/{input.tex, expected.ir.json, expected.diagnostics.txt}`; перезапись — `INSTA_UPDATE=always` + ревью диффа | `insta` |
+| Инварианты | покрытие спанов, детерминизм, валидность схемы, отсутствие пустых `Text` | `cargo test` |
+| Property | 10 000 случайных «токенных супов» без паник; балансировка скобок; сохранение всех `TEXT` как подстрок входа | `proptest` |
+| Фаззинг | 30 минут в ночном CI, цель — 0 крашей и паник | `cargo fuzz` (libFuzzer) |
+| Корпус | 30–50 документов (собственные + открытые лицензии), smoke: без error-диагностик, IR валиден, время в бюджете | отдельный `#[ignore]`-набор + `cargo nextest run --profile ci` |
+| Регресс | бенчмарки с порогом +10 % к baseline | `criterion` |
 
-Покрытие: ≥ 90 % строк в `lexer.py`, `rawtree.py`, `math/`, ≥ 85 % в `semantics/`
-(остальное — защитные ветки, проверяемые фаззингом).
+Покрытие: ≥ 90 % строк в `lexer.rs`, `syntax/`, `math/`, ≥ 85 % в `semantics/`
+(остальное — защитные ветки, проверяемые фаззингом); измеряется `cargo llvm-cov`.
 
 Ключевые инварианты, закреплённые тестами:
 
-1. `parse(s); parse(s)` → одинаковый JSON (R2).
+1. `parse(s)` дважды → одинаковый JSON (R2).
 2. Объединение спанов листовых узлов покрывает 100 % непустых символов входа (R1);
    проверяется на golden-корпусе и на случайных входах.
-3. Любой узел IR сериализуется и проходит `jsonschema`-валидацию (R7).
-4. Ни одна ошибка не приводит к исключению (R3).
+3. Любой узел IR сериализуется, а эталонный JSON проходит валидацию по
+   `schema/ir-1.schema.json` (крейт `jsonschema` — только dev-зависимость) (R7).
+4. Ни одна ошибка не приводит к панике (R3); в библиотеке нет `unsafe`.
 
 ## 11. Производительность
 
-- Один проход лексера, `re` только для классов символов (без катастрофических шаблонов).
-- Строки интернируются для имён команд и окружений; `Text`-пробеги собираются списком
-  и склеиваются один раз.
-- Итеративные обходы дерева; рекурсия только в аргументах и math (ограничена).
-- JSON-сериализация — `json.dumps(..., ensure_ascii=False, sort_keys=True)`; для больших
-  документов (≥ 20 МБ IR) — потоковая запись (M7, если понадобится).
-- Бюджеты: 1 МБ текста < 1 с; 1 МБ с 30 % формул < 3 с; пиковая память < 10× входа.
-- `--profile` печатает `stats` (время по фазам, число токенов/узлов, топ-5 команд).
+- Сканер работает по `&[u8]`/`&str` без промежуточных `String`: токен — срез входа +
+  `Span`, копирование только при сборке узлов.
+- Арена `Vec<RawNode>` с индексами вместо `Box`/`Rc`: обходы итеративные, владение
+  предсказуемо, аллокаций меньше.
+- Имена известных команд/окружений — `&'static str` из реестра; прочие — `Arc<str>`
+  или один интернирующий буфер на документ.
+- `Text`-пробеги собираются в один `String` один раз; повторное использование буферов.
+- Рекурсия только в math-парсере (глубина ограничена 200), остальное — явные стеки.
+- Канонический JSON — `serde_json::to_value` (ключи сортируются: `Map` = `BTreeMap`),
+  для больших IR — потоковая запись через `serde_json::Serializer`.
+- Бюджеты: 1 МБ текста < 100 мс; 1 МБ с 30 % формул < 300 мс; пиковая память < 10× входа.
+- Профилирование: `cargo flamegraph`/`perf`; `--profile` печатает `stats` (время по
+  фазам, число токенов/узлов, топ-5 команд).
 
 ## 12. Этапы
 
 | Этап | Содержание | Артефакты | DoD | Оценка |
 | --- | --- | --- | --- | --- |
-| M0 | Каркас пакета, CLI-заглушка, CI (ruff, mypy, pytest), `CHANGELOG` | `cli.py`, workflow, скелет тестов | CI зелёный на пустом проекте | 1 |
-| M1 | `source.py`, лексер, таблица токенов, ошибки, `--dump-tokens` | `lexer.py`, 120+ юнит-кейсов | покрытие лексера ≥ 90 %, все спецслучаи §5 | 4 |
-| M2 | `RawTree`, реестр сигнатур, восстановление, `--dump-raw` | `syntax/*`, тесты восстановления | корректный разбор 15 golden-документов без семантики | 4 |
-| M3 | Модель IR, канонический JSON, схема v0, валидатор, `--ir-version` | `ir/*`, `schema/ir-1.schema.json` | схема валидирует golden IR; контракт согласован с бэкендом | 3 |
-| M4 | Текстовая семантика: секции, абзацы, инлайн, списки, цитаты, сноски, ссылки, метки | `semantics/{sections,inline,lists,refs}.py`, `docs/coverage.md` | «hello world» и статья на 3 страницы → IR, валидный по схеме | 4 |
-| M5 | Math-парсер и math-IR, `align`/матрицы/`\text` | `math/parser.py`, `semantics/mathmap.py` | 40+ math-golden, включая ошибочные входы | 5 |
-| M6 | Таблицы, плавающие объекты, код, теоремы, библиография, `\input`, макросы | `semantics/{tables,figures,verbatim,theorem,bibliography,includes,macros}.py` | корпус 30 документов: 0 error-диагностик на поддержанных конструкциях | 5 |
-| M7 | Hardening: фаззинг, property, перф, `--strict`, полировка диагностик | ночной workflow, бенчмарки, багфиксы | 0 крашей за 30 мин фаззинга; бюджеты §11 выполнены | 3 |
-| M8 | Заморозка IR 1.0, полный `docs/coverage.md`, передача бэкенду, `CHANGELOG` | тег `frontend-v1.0`, ревью контракта | чек-лист §16 закрыт; бэкенд потребляет IR без правок | 2 |
+| M0 | Workspace, крейты, CLI-заглушка, CI (`fmt`, `clippy -D warnings`, `nextest`), `CHANGELOG` | `Cargo.toml`, `crates/*`, workflow | CI зелёный на пустом проекте | 1 |
+| M1 | `source.rs`, лексер, таблица токенов, ошибки, `--dump-tokens` | `lexer.rs`, 120+ юнит-кейсов | покрытие лексера ≥ 90 %, все спецслучаи §5 | 4 |
+| M2 | `RawTree` (арена), реестр сигнатур, восстановление, `--dump-raw` | `syntax/*.rs`, тесты восстановления | корректный разбор 15 golden-документов без семантики | 4 |
+| M3 | Модель IR (`enum Node` + serde), канонический JSON, схема v0, валидатор, `--ir-version` | `crates/ir/*`, `schema/ir-1.schema.json` | схема валидирует golden IR; контракт согласован с бэкендом | 3 |
+| M4 | Текстовая семантика: секции, абзацы, инлайн, списки, цитаты, сноски, ссылки, метки | `semantics/{sections,inline,lists,refs}.rs`, `docs/coverage.md` | «hello world» и статья на 3 страницы → IR, валидный по схеме | 4 |
+| M5 | Math-парсер и math-IR, `align`/матрицы/`\text` | `math/parser.rs`, `semantics/mathmap.rs` | 40+ math-golden, включая ошибочные входы | 5 |
+| M6 | Таблицы, плавающие объекты, код, теоремы, библиография, `\input`, макросы | `semantics/{tables,figures,verbatim,theorem,bibliography,includes,macros}.rs` | корпус 30 документов: 0 error-диагностик на поддержанных конструкциях | 5 |
+| M7 | Hardening: фаззинг, property, перф, `--strict`, полировка диагностик | ночной workflow, `criterion`-бенчи, багфиксы | 0 крашей за 30 мин фаззинга; бюджеты §11 выполнены | 3 |
+| M8 | Заморозка IR 1.0, полный `docs/coverage.md`, передача бэкенду, `CHANGELOG` | тег `frontend-v1.0`, ревью контракта | чек-лист §15 закрыт; бэкенд потребляет IR без правок | 2 |
 | | | | **Итого** | **31** |
 
 Зависимости: M1 → M2 → M3 (параллельно с бэкендом: контракт нужен на M0–M1);
@@ -419,6 +448,8 @@ M4 и M5 можно вести параллельно; M6 зависит от M4
 | Производительность на книгах | средняя / среднее | бюджеты в CI, профилирование на M7, потоковая запись IR |
 | Несовместимость с Typst-счётчиками (нумерация) | средняя / среднее | нумерация — ответственность бэкенда; frontend хранит только метки/теги |
 | Кодировки не-UTF8 (cp1251, KOI8-R) | низкая / среднее | детект + `--encoding`, warning `L2T-1011` |
+| Сложность владения/заимствований в лексере и семантике | средняя / среднее | арена + индексы вместо `Rc`, токены-срезы `&'a str`, API-ревью до M4 |
+| Время компиляции на итерации (serde, мономорфизация) | низкая / низкое | разделение крейтов, `cargo check` в цикле, `rust-cache`/`sccache` в CI |
 
 ## 14. Открытые вопросы
 
@@ -428,8 +459,9 @@ M4 и M5 можно вести параллельно; M6 зависит от M4
 4. Политика TikZ: raw-блок с предупреждением или отдельный «figure placeholder» с размером?
 5. Поддержка `unicode-math` символов и `\mathbb` из `bbm` — нужен ли расширенный список?
 6. Хранить ли `meta.packages` только как строки или с опциями (`[utf8]{inputenc}`)?
-7. Нужен ли режим `--slim` (без спанов) для уменьшения IR?
+7. Использовать ли `bumpalo`/`smallvec` для арены или обойтись `Vec<…>`/`Arc<str>`?
 8. Локализация диагностик (ru/en) или только английские коды + русские сообщения?
+9. Политика MSRV: держать 1.85 или поднимать вслед за stable (влияет на CI-матрицу)?
 
 ## 15. Definition of Done (компонент 1)
 
@@ -439,6 +471,7 @@ M4 и M5 можно вести параллельно; M6 зависит от M4
 - [ ] `docs/coverage.md` полон: каждая команда — статус точный/approx/raw.
 - [ ] IR 1.0 заморожен, `CHANGELOG` и `docs/ir.md` актуальны.
 - [ ] 30 минут фаззинга без крашей; бенчмарки в бюджете.
-- [ ] `mypy --strict` и `ruff` чистые; покрытие по §10.
+- [ ] `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` чистые;
+      покрытие по §10 (`cargo llvm-cov`).
 - [ ] Демо для бэкенда: 5 документов (статья, отчёт, статья с формулами, таблицами,
       библиографией) разбираются и передаются в виде IR.

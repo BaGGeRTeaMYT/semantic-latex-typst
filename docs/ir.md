@@ -18,6 +18,10 @@ IR — единственная точка стыковки компоненто
    порядок узлов — документный, никаких временных меток.
 5. **Расширяемость.** Новый тип узла — минорная версия. Изменение смысла существующего
    поля или удаление — мажорная.
+6. **Реализация — Rust.** В коде контракт представлен `enum Node` с serde-тегом `type`
+   (`crates/ir`): новый вариант узла ломает `match` в бэкенде на этапе компиляции, а не
+   в рантайме. Неизвестный `type` при чтении превращается в `Unsupported`, а не в ошибку
+   десериализации.
 
 ## 2. Конверт документа
 
@@ -61,18 +65,19 @@ IR — единственная точка стыковки компоненто
 ## 3. Span и диагностика
 
 ```json
-{ "file": "paper.tex", "start": 120, "end": 145, "line": 7, "col": 3, "endLine": 7, "endCol": 28 }
+{ "file": "paper.tex", "start": 120, "end": 145, "line": 7, "col": 3, "end_line": 7, "end_col": 28 }
 ```
 
-`start`/`end` — смещения в **Unicode-символах** нормализованного текста (BOM снят, CRLF → LF),
-`line`/`col` — 1-based. `end` — исключающая граница.
+`start`/`end` — смещения в **байтах UTF-8** нормализованного текста (BOM снят, CRLF → LF),
+`line`/`col` — 1-based, `col` в Unicode-символах. `end` — исключающая граница. Байтовые
+смещения выбраны ради zero-copy: фронтенд держит токены как срезы исходника.
 
 ```json
 {
   "severity": "error",
   "code": "L2T-1007",
   "message": "Не закрыто окружение 'figure'",
-  "span": { "file": "paper.tex", "start": 902, "end": 948, "line": 41, "col": 1, "endLine": 41, "endCol": 47 },
+  "span": { "file": "paper.tex", "start": 902, "end": 948, "line": 41, "col": 1, "end_line": 41, "end_col": 47 },
   "hint": "Добавьте \\end{figure} или проверьте вложенность окружений"
 }
 ```
@@ -149,7 +154,7 @@ IR — единственная точка стыковки компоненто
 | `MathText` | `value` — `\text{...}` внутри формулы |
 | `MathFunc` | `name`, `args` (`children[][]`) — `\sin`, `\max`, `\operatorname` |
 | `MathStyle` | `style`: `bb`\|`cal`\|`frak`\|`bf`\|`it`\|`rm`, `children` |
-| `MathAlign` | `columns` (выравнивания), `rows` (`MathRow[][]`), `numbered` |
+| `MathAlign` | `columns` (число колонок), `rows` (`MathRow[][]`, `&` — границы), `numbered` |
 | `MathMatrix` | `delim`, `rows` (`MathRow[][]`), `alignment` |
 | `MathSpace` | `width`: `thin`\|`med`\|`thick`\|`quad`\|`qquad` |
 
@@ -174,7 +179,9 @@ IR — единственная точка стыковки компоненто
   но не падает (forward compatibility).
 - Неизвестные поля игнорируются.
 - Каждое изменение схемы — PR, обновляющий одновременно `docs/ir.md`,
-  `schema/ir-1.schema.json`, `CHANGELOG` (появится на M1) и golden-тесты.
+  `schema/ir-1.schema.json`, `CHANGELOG` и golden-тесты.
+- Схема проверяется в тестах крейтом `jsonschema` (dev-зависимость), а типы Rust —
+  компилятором: расхождение модели и схемы ловится на M3.
 
 ## 9. Минимальный валидный документ
 
