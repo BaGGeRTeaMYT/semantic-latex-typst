@@ -15,8 +15,10 @@
 
 ## Статус
 
-Планирование + рабочий каркас. Workspace собирается, CLI отвечает на `--help` и
-помечает нереализованные команды; логика разбора и генерации — по планам ниже.
+Реализован базовый текстовый frontend: LaTeX и Typst разбираются в общий IR с
+параграфами, заголовками и inline-форматированием. Неизвестные команды сохраняются как
+`Unsupported` с предупреждениями. Списки, математический разбор и генерация Typst пока
+не реализованы.
 
 ## Документы
 
@@ -72,12 +74,32 @@ corpus/        общий корпус документов для обеих с
 
 ```powershell
 latex2typst parse   paper.tex -o paper.ir.json      # Компонент 1
+latex2typst parse-typst paper.typ -o paper.ir.json  # Typst -> IR
 latex2typst emit    paper.ir.json -o paper.typ      # Компонент 2
 latex2typst fmt     paper.typ --check               # форматирование / проверка
 latex2typst check   paper.tex                       # сквозная проверка
 latex2typst translate paper.tex -o paper.typ        # parse + emit + fmt
 latex2typst verify  paper.typ                       # typst compile во временном каталоге
 ```
+
+## API парсера
+
+Крейт `latex2typst-frontend` предоставляет строковые и файловые функции:
+
+```rust
+use latex2typst_frontend::{parse_document_str, parse_typst_document_str, ParseOptions};
+
+let options = ParseOptions::new();
+let latex_ir = parse_document_str(r"\section{Введение} Текст \textbf{важно}.", "paper.tex", &options);
+let typst_ir = parse_typst_document_str("= Введение\n\nТекст *важно*.", "paper.typ", &options);
+let json = latex_ir.to_canonical_json()?;
+```
+
+`parse_str` / `parse_typst_str` возвращают дерево и диагностики, а `parse_file` /
+`parse_typst_file` читают файлы и возвращают полный конверт IR. В MVP поддержаны
+LaTeX `\section`…`\subparagraph`, `\textbf`, `\textit`, `\emph`, `\texttt`,
+Typst-заголовки `=`…`======`, `*strong*`, `_emphasis_`, `` `code` ``, а также
+`#strong[...]` и `#emph[...]`. `\emph` разрешается с учётом вложенного паритета.
 
 ## Соглашения
 
@@ -98,9 +120,10 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 
-# CLI (пока заглушка, но собирается и отвечает на --help)
+# CLI
 cargo run -p latex2typst-cli -- --help
 cargo run -p latex2typst-cli -- parse paper.tex -o paper.ir.json
+cargo run -p latex2typst-cli -- parse-typst paper.typ -o paper.ir.json
 ```
 
 Для проверки вывода дополнительно нужен [Typst](https://typst.app):
