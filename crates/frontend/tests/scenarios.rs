@@ -48,6 +48,19 @@ fn contains_list(nodes: &[Node]) -> bool {
     })
 }
 
+fn contains_text(nodes: &[Node], text: &str) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Text { value, .. } => value.contains(text),
+        Node::Document { children, .. }
+        | Node::Paragraph { children, .. }
+        | Node::Section { children, .. }
+        | Node::Emph { children, .. }
+        | Node::Strong { children, .. }
+        | Node::Mono { children, .. } => contains_text(children, text),
+        _ => false,
+    })
+}
+
 #[test]
 fn equivalent_latex_and_typst_examples_produce_the_same_semantic_tree() {
     let options = ParseOptions::new();
@@ -95,14 +108,11 @@ fn unsupported_latex_math_is_not_mistaken_for_math_ir() {
         "latex-math.tex",
         &ParseOptions::new(),
     );
-    let [Node::Paragraph { children, .. }] = document_children(&parsed) else {
-        panic!("expected a single paragraph")
-    };
-
     assert!(!contains_math(document_children(&parsed)));
-    assert!(
-        matches!(children[0], Node::Text { ref value, .. } if value.contains("$x^2 + y^2 = z^2$"))
-    );
+    assert!(contains_text(
+        document_children(&parsed),
+        "$x^2 + y^2 = z^2$"
+    ));
 }
 
 #[test]

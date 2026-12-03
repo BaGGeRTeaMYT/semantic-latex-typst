@@ -1,0 +1,20 @@
+\documentclass{article}
+\usepackage{multirow}
+\begin{document}
+\begin{tabular}{lcr}
+  Name & Count & Note \\
+  \hline
+  Alpha & 2 & First \\
+  Beta & 3 & Second \\
+\end{tabular}
+
+\begin{tabular}{|c|c|}
+  \hline
+  \multicolumn{2}{|c|}{Combined heading} \\
+  \hline
+  A & B \\
+  \multirow{2}{*}{Merged row} & One \\
+   & Two \\
+  \hline
+\end{tabular}
+\end{document}
