@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use latex2typst_frontend::{ParseOptions, parse_document_str, parse_typst_document_str};
+use latex2typst_frontend::{ParseOptions, parse_file as parse_latex_file, parse_typst_file};
 use latex2typst_ir::{IrDocument, Severity};
 
 #[derive(Debug, Parser)]
@@ -95,25 +95,20 @@ fn main() -> ExitCode {
 }
 
 fn parse_file(source_path: &str, output: Option<&str>, strict: bool, typst: bool) -> ExitCode {
-    let source = match std::fs::read_to_string(source_path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("latex2typst: не удалось прочитать {source_path}: {error}");
-            return ExitCode::from(3);
-        }
-    };
     let options = ParseOptions {
         strict,
         ..ParseOptions::new()
     };
-    let source_label = std::path::Path::new(source_path).file_name().map_or_else(
-        || source_path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let document = if typst {
-        parse_typst_document_str(&source, &source_label, &options)
+    let document = match if typst {
+        parse_typst_file(std::path::Path::new(source_path), &options)
     } else {
-        parse_document_str(&source, &source_label, &options)
+        parse_latex_file(std::path::Path::new(source_path), &options)
+    } {
+        Ok(document) => document,
+        Err(error) => {
+            eprintln!("latex2typst: не удалось прочитать {source_path}: {error}");
+            return ExitCode::from(3);
+        }
     };
     let status = diagnostic_status(&document);
     for diagnostic in &document.diagnostics {
