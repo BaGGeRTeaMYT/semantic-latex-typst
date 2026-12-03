@@ -97,9 +97,11 @@ let json = latex_ir.to_canonical_json()?;
 
 `parse_str` / `parse_typst_str` возвращают дерево и диагностики, а `parse_file` /
 `parse_typst_file` читают файлы и возвращают полный конверт IR. В MVP поддержаны
-LaTeX `\section`…`\subparagraph`, `\textbf`, `\textit`, `\emph`, `\texttt`,
+LaTeX `\section`…`\subparagraph` (включая `*` и optional title), `\textbf`, `\textit`,
+`\emph`, `\texttt`, `\textsc`, `\underline`, `\sout`,
 Typst-заголовки `=`…`======`, `*strong*`, `_emphasis_`, `` `code` ``, а также
-`#strong[...]` и `#emph[...]`. `\emph` разрешается с учётом вложенного паритета.
+`#strong[...]` и `#emph[...]`. LaTeX-экранированные символы и `\\` также распознаются;
+`\emph` разрешается с учётом вложенного паритета.
 
 ## Соглашения
 
